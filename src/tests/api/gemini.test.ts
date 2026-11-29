@@ -2,6 +2,9 @@ import { POST } from "@/src/app/api/gemini/route";
 import type { GeneratedLessonResult, LessonDraftInput } from "@/src/features/lessons/types/lesson";
 import { LessonTimeoutError } from "@/src/lib/ai/gemini";
 import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
+import { C } from "vitest/dist/chunks/reporters.d.BuRON0I0.js";
+
+import { AuthSessionMissingError } from "@supabase/supabase-js";
 
 
 const { generateLesson, createClient } = vi.hoisted(() => ({
@@ -66,7 +69,16 @@ describe("POST /api/gemini", () => {
                     },
                     error: null
                 })
-            }
+            },
+            rpc: vi.fn().mockResolvedValue({
+                data: [
+                    {
+                        count: 1,
+                        expires_at: "2026-11-29T18:30:00Z"
+                    }
+                ],
+                error: null
+            })
         })
     });
 
@@ -279,4 +291,164 @@ describe("POST /api/gemini", () => {
         expect(generateLesson).not.toHaveBeenCalled();
     })
 
+
+    it("should return 429 when the rate limit is exceeded", async () => {
+
+        const rpc = vi.fn().mockResolvedValue({
+            data: [],
+            error: null
+        });
+
+        createClient.mockResolvedValue({
+            auth: {
+                getUser: vi.fn().mockResolvedValue({
+                    data: {
+                        user: {
+                            id: "test-user-id",
+                        },
+                    },
+                    error: null
+                })
+            },
+            rpc
+        })
+
+        const response = await POST(createRequest());
+
+        expect(response.status).toBe(429);
+
+        expect(await response.json()).toEqual({
+            error: "Too many requests. Please try again later.",
+        });
+
+        expect(generateLesson).not.toHaveBeenCalled()
+
+        expect(rpc).toHaveBeenCalledWith("check_rate_limit");
+    })
+
+    it("should return 500 when Fail closed", async () => {
+
+        const rpc = vi.fn().mockResolvedValue({
+            data: null,
+            error: {
+                code: "XX000",
+                message: "Internal database error"
+            }
+        });
+
+        createClient.mockResolvedValue({
+            auth: {
+                getUser: vi.fn().mockResolvedValue({
+                    data: {
+                        user: {
+                            id: "test-user-id",
+                        },
+                    },
+                    error: null
+                })
+            },
+            rpc
+        })
+
+        const consoleSpy = vi
+            .spyOn(console, "error")
+            .mockImplementation(() => { });
+
+        const response = await POST(createRequest());
+
+        expect(response.status).toBe(500);
+
+        expect(await response.json()).toEqual({
+            error: "Unable to process your request. Please try again later.",
+            requestId: expect.stringMatching(
+                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+            )
+        });
+
+        expect(generateLesson).not.toHaveBeenCalled()
+
+        expect(rpc).toHaveBeenCalledWith("check_rate_limit");
+
+        expect(consoleSpy).toHaveBeenCalledWith(
+            expect.stringContaining("Rate limit check failed"),
+        );
+
+        expect(consoleSpy).toHaveBeenCalledWith(
+            expect.stringContaining("XX000"),
+        );
+    })
+
+    it("should return 500 when rate limit data is missing", async () => {
+
+        const rpc = vi.fn().mockResolvedValue({
+            data: null,
+            error: null
+        });
+
+        createClient.mockResolvedValue({
+            auth: {
+                getUser: vi.fn().mockResolvedValue({
+                    data: {
+                        user: {
+                            id: "test-user-id",
+                        },
+                    },
+                    error: null
+                })
+            },
+            rpc
+        })
+
+        const consoleSpy = vi
+            .spyOn(console, "error")
+            .mockImplementation(() => { });
+
+        const response = await POST(createRequest());
+
+        expect(response.status).toBe(500);
+
+        expect(await response.json()).toEqual({
+            error: "Unable to process your request. Please try again later.",
+            requestId: expect.stringMatching(
+                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+            )
+        });
+
+        expect(generateLesson).not.toHaveBeenCalled()
+
+        expect(rpc).toHaveBeenCalledWith("check_rate_limit");
+
+        expect(consoleSpy).toHaveBeenCalledWith(
+            expect.stringContaining("MissingData"),
+        );
+    })
+
+    it("should return 401 when user info missing", async () => {
+
+        const rpc = vi.fn()
+
+        createClient.mockResolvedValue({
+            auth: {
+                getUser: vi.fn().mockResolvedValue({
+                    data: {
+                        user: null,
+                    },
+                    error: new AuthSessionMissingError()
+                })
+            },
+            rpc
+        })
+
+        const response = await POST(createRequest());
+
+        expect(response.status).toBe(401);
+
+        expect(await response.json()).toEqual({
+            error: "Unauthorized",
+        });
+
+        expect(generateLesson).not.toHaveBeenCalled()
+
+        expect(rpc).not.toHaveBeenCalled();
+    })
 })

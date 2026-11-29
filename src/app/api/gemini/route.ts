@@ -6,20 +6,23 @@ import { generateLesson, LessonTimeoutError } from "@/src/lib/ai/gemini";
 
 import { LessonDraftInputSchema } from "@/src/features/lessons/schemas/lesson";
 
+import { isAuthSessionMissingError } from "@supabase/supabase-js";
 
 
 export async function POST(request: Request) {
 
     const requestId = crypto.randomUUID();
 
+    let supabase: Awaited<ReturnType<typeof createClient>>
+
     try {
 
-        const supabase = await createClient();
+        supabase = await createClient();
 
         const { data: { user }, error } = await supabase.auth.getUser();
 
         if (error) {
-            if (error.status === 401) {
+            if (error.status === 401 || isAuthSessionMissingError(error)) {
                 return NextResponse.json(
                     { error: "Unauthorized" },
                     { status: 401, })
@@ -50,9 +53,6 @@ export async function POST(request: Request) {
     }
 
 
-
-
-
     try {
         let input: unknown
 
@@ -80,6 +80,25 @@ export async function POST(request: Request) {
             );
         }
 
+        const { data, error } = await supabase.rpc("check_rate_limit");
+
+        if (error || data === null) {
+            console.error(
+                `${requestId}| POST /api/gemini | Rate limit check failed | ${error?.code ?? "MissingData"}`
+            );
+            return NextResponse.json(
+                {
+                    error: "Unable to process your request. Please try again later.",
+                    requestId,
+                },
+                { status: 500 }
+            );
+        }
+
+        if (data.length == 0) {
+            return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 })
+        }
+
         const lesson = await generateLesson(result.data);
 
         return NextResponse.json(lesson);
@@ -89,7 +108,14 @@ export async function POST(request: Request) {
 
         let errorType = error instanceof Error ? error.name : "UnknownError";
 
-        console.error(`${requestId}| POST /api/gemini | Lesson generation failed | ${errorType}`)
+        const upstreamStatus =
+            error instanceof Error && "status" in error
+                ? error.status
+                : "N/A";
+
+        console.error(
+            `${requestId}| POST /api/gemini | Lesson generation failed | ${errorType} | Status: ${upstreamStatus}`
+        );
 
         if (error instanceof LessonTimeoutError) {
             return NextResponse.json({
